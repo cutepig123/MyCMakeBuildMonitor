@@ -15,6 +15,12 @@ DEFAULTS = {
     "rate": 200,
     "retries": 5,
     "backoff": 0.2,
+    "dashboard": False,
+    "dash_interval": 0.5,
+    "fastbuild_monitor": False,
+    "fastbuild_log": None,
+    "fastbuild_jobs": "auto",
+    "fastbuild_total": 0,
 }
 
 
@@ -41,6 +47,12 @@ def parse_args(argv=None):
     p.add_argument("--no-scan", action="store_true", help="disable track A (periodic attach scan)")
     p.add_argument("--retries", type=int, default=DEFAULTS["retries"], help="attach retry count")
     p.add_argument("--backoff", type=float, default=DEFAULTS["backoff"], help="attach retry backoff base (s)")
+    p.add_argument("--dashboard", action="store_true", help="live dashboard instead of event log")
+    p.add_argument("--dash-interval", type=float, default=DEFAULTS["dash_interval"], help="dashboard redraw interval (s)")
+    p.add_argument("--fastbuild-monitor", action="store_true", help="write FASTBuild Monitor compatible log")
+    p.add_argument("--fastbuild-log", default=None, help="path to FastBuildLog.log (default %%TEMP%%\\FastBuild\\FastBuildLog.log)")
+    p.add_argument("--fastbuild-jobs", choices=["auto", "all"], default=DEFAULTS["fastbuild_jobs"], help="which processes become jobs")
+    p.add_argument("--fastbuild-total", type=int, default=DEFAULTS["fastbuild_total"], help="known total job count for accurate progress")
 
     args = p.parse_args(argv)
 
@@ -65,12 +77,29 @@ def parse_args(argv=None):
             "no_scan": args.no_scan,
             "retries": args.retries,
             "backoff": args.backoff,
+            "dashboard": args.dashboard,
+            "dash_interval": args.dash_interval,
+            "fastbuild_monitor": args.fastbuild_monitor,
+            "fastbuild_log": args.fastbuild_log,
+            "fastbuild_jobs": args.fastbuild_jobs,
+            "fastbuild_total": args.fastbuild_total,
         }
     )
-    try:
-        cfg["match_re"] = re.compile(cfg["match"])
-    except re.error:
-        cfg["match_re"] = re.compile(re.escape(cfg["match"]))
+    # Long-lived build drivers that the FASTBuild monitor must attach to so that
+    # their child compilers (cl/link via MSBuild/Tracker/ninja) are seen through
+    # proc_create events. These are force-included when --fastbuild-monitor is on,
+    # regardless of the user's --match.
+    MONITOR_ORCHESTRATORS = "cmake|cmake3|ctest|cpack|ccmake|msbuild|ninja|make|nmake|mingw32-make"
+    if cfg["fastbuild_monitor"]:
+        # Sanitize stray spaces around '|' (e.g. 'ninja | cmake | cl') that would
+        # otherwise break re.match against real process names.
+        clean = "|".join(part.strip() for part in cfg["match"].split("|") if part.strip())
+        cfg["match_re"] = re.compile("|".join([clean, MONITOR_ORCHESTRATORS]) or MONITOR_ORCHESTRATORS, re.IGNORECASE)
+    else:
+        try:
+            cfg["match_re"] = re.compile(cfg["match"])
+        except re.error:
+            cfg["match_re"] = re.compile(re.escape(cfg["match"]))
     return cfg
 
 

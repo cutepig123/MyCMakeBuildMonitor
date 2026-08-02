@@ -8,11 +8,13 @@ from .config import agent_config
 
 
 class Registry:
-    def __init__(self, device, agent_source, cfg, on_event):
+    def __init__(self, device, agent_source, cfg, on_event, on_attach=None, on_detach=None):
         self.device = device
         self.agent_source = agent_source
         self.cfg = cfg
         self.on_event = on_event
+        self.on_attach = on_attach
+        self.on_detach = on_detach
         self.own_pid = os.getpid()
         self.max_retries = cfg["retries"]
         self.backoff = cfg["backoff"]
@@ -62,7 +64,12 @@ class Registry:
                     self.pending.pop(pid, None)
                     self.hooked.add(pid)
                     self.sessions[pid] = (session, script)
-                session.on("detached", lambda reason, p=pid: self._on_detached(p, reason))
+                session.on("detached", self._make_detached_handler(pid))
+                if self.on_attach:
+                    try:
+                        self.on_attach(pid)
+                    except Exception:
+                        pass
                 return
             except frida.ProcessNotFoundError:
                 with self._lock:
@@ -81,10 +88,22 @@ class Registry:
                 time.sleep(delay)
                 delay *= 2
 
+    def _make_detached_handler(self, pid):
+        def on_detached(*args):
+            reason = args[0] if args else "unknown"
+            self._on_detached(pid, reason)
+
+        return on_detached
+
     def _on_detached(self, pid, reason):
         with self._lock:
             self.hooked.discard(pid)
             self.sessions.pop(pid, None)
+        if self.on_detach:
+            try:
+                self.on_detach(pid)
+            except Exception:
+                pass
 
     def _post_config(self, script, pid):
         name = self.get_name(pid) or ""
